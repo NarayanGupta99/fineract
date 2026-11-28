@@ -39,6 +39,7 @@ import org.apache.poi.hssf.usermodel.HSSFWorkbook;
 import org.apache.poi.ss.usermodel.Row;
 import org.apache.poi.ss.usermodel.Sheet;
 import org.apache.poi.ss.usermodel.Workbook;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 class OfficeImportHandlerRowErrorsTest {
@@ -46,9 +47,10 @@ class OfficeImportHandlerRowErrorsTest {
     private final CommandDispatcher dispatcher = mock(CommandDispatcher.class);
     private final PlatformSecurityContext context = mock(PlatformSecurityContext.class);
     private final AppUser user = mock(AppUser.class);
-    private final OfficeImportHandler handler;
+    private OfficeImportHandler handler;
 
-    {
+    @BeforeEach
+    void setUp() {
         when(dispatcher.dispatch(any(OfficeCreateCommand.class))).thenReturn(OfficeCreateResponse::new);
         when(context.authenticatedUser()).thenReturn(user);
         when(user.hasNotPermissionForAnyOf("ALL_FUNCTIONS", "CREATE_OFFICE")).thenReturn(false);

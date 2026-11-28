@@ -22,52 +22,79 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import java.time.LocalDate;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import org.apache.fineract.command.core.CommandDispatcher;
 import org.apache.fineract.infrastructure.bulkimport.constants.StaffConstants;
 import org.apache.fineract.infrastructure.bulkimport.constants.TemplatePopulateImportConstants;
 import org.apache.fineract.infrastructure.bulkimport.data.Count;
+import org.apache.fineract.infrastructure.businessdate.domain.BusinessDateType;
+import org.apache.fineract.infrastructure.core.domain.FineractPlatformTenant;
+import org.apache.fineract.infrastructure.core.service.ThreadLocalContextUtil;
 import org.apache.fineract.infrastructure.security.service.PlatformSecurityContext;
 import org.apache.fineract.organisation.staff.data.StaffCreateRequest;
 import org.apache.fineract.organisation.staff.data.StaffCreateResponse;
 import org.apache.fineract.organisation.staff.mapper.StaffDataMapper;
 import org.apache.fineract.organisation.staff.mapper.StaffDateMapper;
 import org.apache.fineract.useradministration.domain.AppUser;
+import org.apache.fineract.useradministration.domain.Permission;
+import org.apache.fineract.useradministration.domain.Role;
 import org.apache.poi.hssf.usermodel.HSSFWorkbook;
 import org.apache.poi.ss.usermodel.Row;
 import org.apache.poi.ss.usermodel.Sheet;
 import org.apache.poi.ss.usermodel.Workbook;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.springframework.security.core.userdetails.User;
 
 class StaffImportHandlerPermissionTest {
 
     private static final String HEAD_OFFICE = "Head Office";
 
+    @BeforeEach
+    void setUp() {
+        ThreadLocalContextUtil.setTenant(new FineractPlatformTenant(1L, "default", "Default", "UTC", null));
+        ThreadLocalContextUtil.setBusinessDates(new HashMap<>(Map.of(BusinessDateType.BUSINESS_DATE, LocalDate.of(2026, 11, 28))));
+    }
+
+    @AfterEach
+    void tearDown() {
+        ThreadLocalContextUtil.reset();
+    }
+
     @Test
     void userWithoutPermissionFailsAllRowsAndCreatesNothing() throws Exception {
         CommandDispatcher dispatcher = mock(CommandDispatcher.class);
         PlatformSecurityContext context = mock(PlatformSecurityContext.class);
-        AppUser user = mock(AppUser.class);
+        AppUser user = appUserWith(new Permission("organisation", "STAFF", "READ"));
         when(context.authenticatedUser()).thenReturn(user);
-        when(user.hasNotPermissionForAnyOf("ALL_FUNCTIONS", "CREATE_STAFF")).thenReturn(true);
 
-        StaffImportHandler handler = new StaffImportHandler(dispatcher, mappedStaffDataMapper(), mappedStaffDateMapper(), context);
+        StaffDataMapper staffDataMapper = mock(StaffDataMapper.class);
+        StaffDateMapper staffDateMapper = mock(StaffDateMapper.class);
+        StaffImportHandler handler = new StaffImportHandler(dispatcher, staffDataMapper, staffDateMapper, context);
 
         try (Workbook workbook = staffWorkbook()) {
             Sheet sheet = workbook.getSheet(TemplatePopulateImportConstants.EMPLOYEE_SHEET_NAME);
+            sheet.getRow(2).createCell(StaffConstants.JOINED_ON_COL).setCellValue("not a date");
 
             Count count = handler.process(workbook, "en", "dd MMMM yyyy");
 
             assertThat(count.getSuccessCount()).isZero();
             assertThat(count.getErrorCount()).isEqualTo(2);
-            assertThat(status(sheet, 1)).contains("no authority");
-            assertThat(status(sheet, 2)).contains("no authority");
-            verify(dispatcher, never()).dispatch(any());
+            assertThat(status(sheet, 1)).isEqualTo("User has no authority to create staff");
+            assertThat(status(sheet, 2)).isEqualTo("User has no authority to create staff");
+            verify(context, times(1)).authenticatedUser();
+            verifyNoInteractions(staffDataMapper, staffDateMapper, dispatcher);
         }
     }
 
@@ -76,9 +103,32 @@ class StaffImportHandlerPermissionTest {
         CommandDispatcher dispatcher = mock(CommandDispatcher.class);
         when(dispatcher.dispatch(any())).thenReturn(StaffCreateResponse::new);
         PlatformSecurityContext context = mock(PlatformSecurityContext.class);
-        AppUser user = mock(AppUser.class);
+        AppUser user = appUserWith(new Permission("organisation", "STAFF", "CREATE"));
         when(context.authenticatedUser()).thenReturn(user);
-        when(user.hasNotPermissionForAnyOf("ALL_FUNCTIONS", "CREATE_STAFF")).thenReturn(false);
+
+        StaffImportHandler handler = new StaffImportHandler(dispatcher, mappedStaffDataMapper(), mappedStaffDateMapper(), context);
+
+        try (Workbook workbook = staffWorkbook()) {
+            Sheet sheet = workbook.getSheet(TemplatePopulateImportConstants.EMPLOYEE_SHEET_NAME);
+
+            Count count = handler.process(workbook, "en", "dd MMMM yyyy");
+
+            assertThat(count.getSuccessCount()).isEqualTo(2);
+            assertThat(count.getErrorCount()).isZero();
+            assertThat(status(sheet, 1)).isEqualTo(TemplatePopulateImportConstants.STATUS_CELL_IMPORTED);
+            assertThat(status(sheet, 2)).isEqualTo(TemplatePopulateImportConstants.STATUS_CELL_IMPORTED);
+            verify(context, times(1)).authenticatedUser();
+            verify(dispatcher, times(2)).dispatch(any());
+        }
+    }
+
+    @Test
+    void superUserWithAllFunctionsImportsAllRows() throws Exception {
+        CommandDispatcher dispatcher = mock(CommandDispatcher.class);
+        when(dispatcher.dispatch(any())).thenReturn(StaffCreateResponse::new);
+        PlatformSecurityContext context = mock(PlatformSecurityContext.class);
+        AppUser user = appUserWith(new Permission("special", "FUNCTIONS", "ALL"));
+        when(context.authenticatedUser()).thenReturn(user);
 
         StaffImportHandler handler = new StaffImportHandler(dispatcher, mappedStaffDataMapper(), mappedStaffDateMapper(), context);
 
@@ -93,6 +143,15 @@ class StaffImportHandlerPermissionTest {
             assertThat(status(sheet, 2)).isEqualTo(TemplatePopulateImportConstants.STATUS_CELL_IMPORTED);
             verify(dispatcher, times(2)).dispatch(any());
         }
+    }
+
+    private static AppUser appUserWith(Permission... permissions) {
+        Role role = new Role("test-role", "test role");
+        for (Permission permission : permissions) {
+            role.updatePermission(permission, true);
+        }
+        User springUser = new User("importer", "pass", List.of());
+        return new AppUser(null, springUser, new HashSet<>(Set.of(role)), "importer@example.org", "Import", "User", null, false, false);
     }
 
     private static StaffDataMapper mappedStaffDataMapper() {
